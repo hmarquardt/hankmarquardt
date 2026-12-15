@@ -15,11 +15,14 @@ import argparse
 import json
 import os
 import ssl
+import struct
 import sys
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+from html.parser import HTMLParser
+from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -28,6 +31,8 @@ from sitegen.config import (  # noqa: E402 - after the path bootstrap above
     ANALYTICS_SCRIPT_URL,
     ANALYTICS_SITE_ID,
 )
+
+from sitegen.content import discover_notes, load_note  # noqa: E402
 
 SITE = "https://hankmarquardt.com"
 APEX_HOST = "hankmarquardt.com"
@@ -68,11 +73,157 @@ def draft_slugs(content_dir: Path) -> list[str]:
     return slugs
 
 
+
+# Social preview consumers must be able to fetch the actual HTML and image,
+# independently of a successful static build. A simulated crawler UA is not
+# proof of a request from X's own network, but catches common edge regressions.
+SOCIAL_USER_AGENTS = (HEADERS["User-Agent"], "Twitterbot/1.0")
+SOCIAL_IMAGE_LIMIT = 5 * 1024 * 1024
+PUBLIC_PAGES = ("/", "/work/", "/notes/", "/about/", "/elsewhere/")
+SOCIAL_META = (
+    "og:type", "og:site_name", "og:title", "og:description", "og:url",
+    "og:image", "og:image:width", "og:image:height", "og:image:alt",
+    "twitter:card", "twitter:title", "twitter:description", "twitter:image",
+    "twitter:image:alt",
+)
+
+
+class SocialHead(HTMLParser):
+    """Read metadata in the actual HTML head, retaining duplicate tags."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.in_head = False
+        self.metas: dict[str, list[str]] = {}
+        self.canonicals: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        values = dict(attrs)
+        if tag == "head":
+            self.in_head = True
+        if not self.in_head:
+            return
+        if tag == "meta":
+            key = values.get("property") or values.get("name") or ""
+            if key in SOCIAL_META:
+                self.metas.setdefault(key, []).append(values.get("content") or "")
+        if tag == "link" and (values.get("rel") or "").lower() == "canonical":
+            self.canonicals.append(values.get("href") or "")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "head":
+            self.in_head = False
+
+
+def fetch_card_resource(
+    url: str, *, user_agent: str, accept: str
+) -> tuple[int, dict[str, str], bytes]:
+    headers = {**HEADERS, "User-Agent": user_agent, "Accept": accept}
+    request = urllib.request.Request(url, headers=headers)
+    try:
+        with OPENER.open(request, timeout=TIMEOUT) as response:
+            return (
+                response.status,
+                {key.lower(): value for key, value in response.headers.items()},
+                response.read(SOCIAL_IMAGE_LIMIT + 1),
+            )
+    except urllib.error.HTTPError as error:
+        return error.code, {key.lower(): value for key, value in error.headers.items()}, b""
+
+
+def social_paths(content_dir: Path) -> list[str]:
+    """Include published local notes even when their canonical is elsewhere."""
+    return [
+        *PUBLIC_PAGES,
+        *(note.path for note in (
+            load_note(path) for path in discover_notes(content_dir / "notes")
+        ) if note.published),
+    ]
+
+
+def check_social_image(url: str, *, user_agent: str) -> list[str]:
+    status, headers, data = fetch_card_resource(
+        url, user_agent=user_agent, accept="image/png,image/*;q=0.9,*/*;q=0.1"
+    )
+    if status != 200:
+        return [f"{url}: expected image HTTP 200, got {status}"]
+    if headers.get("content-type", "").split(";", 1)[0].strip().lower() != "image/png":
+        return [f"{url}: expected image/png, got {headers.get('content-type')!r}"]
+    if len(data) > SOCIAL_IMAGE_LIMIT:
+        return [f"{url}: exceeds the 5 MiB social image size limit"]
+    if (
+        len(data) < 45
+        or data[:8] != b"\x89PNG\r\n\x1a\n"
+        or data[8:16] != b"\x00\x00\x00\rIHDR"
+        or data[-12:] != b"\x00\x00\x00\x00IEND\xaeB\x60\x82"
+    ):
+        return [f"{url}: invalid or truncated PNG response"]
+    if struct.unpack(">II", data[16:24]) != (1200, 630):
+        return [f"{url}: PNG dimensions must be 1200x630"]
+    return []
+
+
+def verify_social_cards(site: str, paths: list[str]) -> list[str]:
+    failures: list[str] = []
+    # Shared fallback cards need only be fetched once per user agent.
+    images: dict[tuple[str, str], list[str]] = {}
+    site_origin = urlsplit(site)
+    for user_agent in SOCIAL_USER_AGENTS:
+        for path in paths:
+            prefix = f"{path} [{user_agent}]"
+            try:
+                status, headers, body = fetch_card_resource(
+                    f"{site}{path}", user_agent=user_agent, accept="text/html"
+                )
+                if status != 200 or not headers.get("content-type", "").lower().startswith("text/html"):
+                    failures.append(f"{prefix}: expected HTML HTTP 200, got {status} / {headers.get('content-type')}")
+                    continue
+                if len(body) > SOCIAL_IMAGE_LIMIT:
+                    failures.append(f"{prefix}: HTML response exceeds audit size limit")
+                    continue
+                head = SocialHead()
+                head.feed(body.decode("utf-8", "replace"))
+                head.close()
+                for key in SOCIAL_META:
+                    values = head.metas.get(key, [])
+                    if len(values) != 1 or not values[0].strip():
+                        failures.append(f"{prefix}: missing, empty or duplicate {key}")
+                meta = {key: values[0] for key, values in head.metas.items() if values}
+                if len(head.canonicals) != 1 or not head.canonicals[0] or meta.get("og:url") != head.canonicals[0]:
+                    failures.append(f"{prefix}: og:url must equal the single canonical link")
+                if meta.get("twitter:card") != "summary_large_image":
+                    failures.append(f"{prefix}: twitter:card must be summary_large_image")
+                if (meta.get("og:image:width"), meta.get("og:image:height")) != ("1200", "630"):
+                    failures.append(f"{prefix}: social image metadata must declare 1200x630")
+                image_url = meta.get("og:image", "")
+                if image_url != meta.get("twitter:image"):
+                    failures.append(f"{prefix}: twitter:image must match og:image")
+                image = urlsplit(image_url)
+                if (
+                    image.scheme != "https"
+                    or image.netloc != site_origin.netloc
+                    or image.username is not None
+                    or image.fragment
+                    or not image.path.startswith("/social/")
+                ):
+                    failures.append(f"{prefix}: social image must use an absolute HTTPS /social/ URL on the site origin")
+                    continue
+                cache_key = (user_agent, image_url)
+                if cache_key not in images:
+                    images[cache_key] = check_social_image(image_url, user_agent=user_agent)
+                failures.extend(f"{prefix}: {problem}" for problem in images[cache_key])
+            except (OSError, ValueError, urllib.error.URLError) as error:
+                failures.append(f"{prefix}: cannot verify social preview: {error}")
+    return failures
+
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--site", default=os.environ.get("SITE_URL", SITE))
     parser.add_argument("--commit", default=os.environ.get("GITHUB_SHA", ""))
     parser.add_argument("--content", type=Path, default=Path("content"))
+    parser.add_argument("--social-only", action="store_true", help="Audit live social previews without checking the release revision")
     parser.add_argument("--retries", type=int, default=6)
     parser.add_argument("--retry-delay", type=float, default=5.0)
     args = parser.parse_args(argv)
@@ -80,6 +231,15 @@ def main(argv: list[str] | None = None) -> int:
     site = args.site.rstrip("/")
     expected = args.commit.strip()
     failures: list[str] = []
+
+    if args.social_only:
+        failures = verify_social_cards(site, social_paths(args.content))
+        if failures:
+            for failure in failures:
+                print(f"  - {failure}", file=sys.stderr)
+            return 1
+        print(f"Verified social previews at {site} with normal and simulated Twitterbot requests.")
+        return 0
 
     if not expected:
         print("error: pass --commit or set GITHUB_SHA", file=sys.stderr)
@@ -171,6 +331,8 @@ def main(argv: list[str] | None = None) -> int:
     if status not in {301, 308} or headers.get("location") != f"{site}/elsewhere/":
         failures.append(f"legacy /youtube: got {status} {headers.get('location')!r}")
 
+    failures.extend(verify_social_cards(site, social_paths(args.content)))
+
     slugs = draft_slugs(args.content)
     for slug in slugs:
         status, _, _ = fetch(f"{site}/notes/{slug}/")
@@ -188,7 +350,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  - {failure}", file=sys.stderr)
         return 1
 
-    print(f"Verified {site} at commit {expected}: pages, headers, 404, redirects, drafts absent.")
+    print(f"Verified {site} at commit {expected}: pages, headers, social previews, 404, redirects, drafts absent.")
     return 0
 
 
