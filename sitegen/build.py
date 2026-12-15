@@ -20,6 +20,7 @@ from xml.sax.saxutils import escape as xml_escape
 from jinja2 import Environment, FileSystemLoader, StrictUndefined, select_autoescape
 
 from . import config
+from .checks import has_card_dimensions
 from .content import Note, discover_notes, draft_notes, load_notes, published_notes
 from .errors import BuildError
 from .feeds import FeedSnapshot, load_snapshot
@@ -104,6 +105,8 @@ def _page(
     canonical: str | None = None,
     article_time: str | None = None,
     noindex: bool = False,
+    social_image: str = "/social/site.png",
+    social_image_alt: str = "Hank Marquardt — software & the natural world",
 ) -> dict[str, object]:
     return {
         "path": path,
@@ -114,6 +117,8 @@ def _page(
         "canonical": canonical if canonical is not None else (None if noindex else absolute(path)),
         "article_time": article_time,
         "noindex": noindex,
+        "social_image": absolute(social_image),
+        "social_image_alt": social_image_alt,
     }
 
 
@@ -329,6 +334,8 @@ def build_site(
         "/notes/",
         f"Field Notes — {config.SITE_NAME}",
         "Occasional longer writing about software, AI, and the natural world.",
+        social_image="/social/field-notes.png",
+        social_image_alt="Field Notes — occasional writing from Hank Marquardt",
     )
     _write(
         out_dir / "notes" / "index.html",
@@ -338,6 +345,23 @@ def build_site(
 
     for note in live:
         local = absolute(note.path)
+        card_source = content_dir / "cards" / f"{note.slug}.png"
+        # A supplied per-article card enters the public build only with its page.
+        # Validate the PNG signature and dimensions before copying it.
+        social_image = "/social/field-notes.png"
+        social_image_alt = "Field Notes — occasional essays by Hank Marquardt"
+        if card_source.is_file():
+            try:
+                valid_png = has_card_dimensions(card_source)
+            except OSError as error:
+                raise BuildError(f"{card_source}: cannot read social card: {error}") from error
+            if not valid_png:
+                raise BuildError(f"{card_source}: social card must be a 1200x630 PNG")
+            social_image = f"/social/notes/{note.slug}.png"
+            social_image_alt = note.title
+            card_target = out_dir / social_image.lstrip("/")
+            card_target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(card_source, card_target)
         page = _page(
             note.path,
             f"{note.title} — {config.SITE_NAME}",
@@ -346,6 +370,8 @@ def build_site(
             og_type="article",
             canonical=note.canonical or local,
             article_time=f"{note.date.isoformat()}T12:00:00Z",
+            social_image=social_image,
+            social_image_alt=social_image_alt,
         )
         _write(
             out_dir / "notes" / note.slug / "index.html",

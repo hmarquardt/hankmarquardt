@@ -1,5 +1,5 @@
 /* Hank Marquardt — editorial personal site.
-   Warm paper, serif display, restrained accent, no JavaScript.
+   Warm paper, serif display, restrained accent, no client-side UI code.
    Structure: tokens, reset, layout, header, type, components, responsive, print. */
 
 :root {
@@ -9,7 +9,7 @@
   --paper-deep: #efe7d9;
   --ink: #1a1713;
   --ink-soft: #4b463e;
-  --ink-muted: #746c60;
+  --ink-muted: #655e54;
   --rule: #dcd2c0;
   --accent: #9a3d21;
   --accent-ink: #fdf8f1;
@@ -184,6 +184,9 @@ hr {
 }
 
 .site-nav a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
   color: var(--ink-soft);
   text-decoration: none;
   padding-block: 0.25rem;

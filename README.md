@@ -42,7 +42,7 @@ Preview the built files:
 
 ```sh
 # Fast, no Worker: no redirects or security headers, but instant.
-uv run python -m http.server 8000 --directory dist
+uv run python -m http.server 8000 --bind 127.0.0.1 --directory dist
 
 # Faithful: the real Worker, assets binding, 404 handling and headers.
 npx --yes wrangler@4.153.0 dev --ip 127.0.0.1 --host localhost --port 8787
@@ -55,13 +55,13 @@ local previews and CI on the same toolchain.
 ## Publishing a Field Note
 
 1. Create `content/notes/<slug>.md`. The filename **is** the URL: `/notes/<slug>/`.
-   Slugs are lowercase letters, digits and single hyphens; `index`, `feed`, `notes`,
+   Slugs are lowercase letters, digits and single hyphens (80 characters maximum). `index`, `feed`, `notes`, `rss`,
    `sitemap` and `404` are reserved.
 2. Write the front matter exactly:
 
    ```yaml
    ---
-   title: "A title under 120 characters"
+   title: "A title of up to 120 characters"
    date: 2026-11-02
    description: "One or two sentences, 40–320 characters, used for metadata and the feed."
    tags: [cloudflare, static sites]
@@ -75,9 +75,22 @@ local previews and CI on the same toolchain.
    the future also fails rather than appearing early.
 3. `uv run python -m sitegen build` — drafts are validated but never written,
    indexed, fed or sitemapped.
-4. Review `dist/notes/<slug>/index.html` in the local preview.
-5. Set `status: published`, rebuild, and push. Only published notes generate an
-   article page, a notes-index entry, an RSS item and a sitemap entry.
+4. Review the Markdown locally. For a rendered proof, copy the source tree to a
+   private temporary directory outside the checkout, change only the selected
+   copy to published, build there and preview on loopback. Keep the original in
+   draft. Never point a deploy command at a proof build.
+5. Obtain owner approval of the text, assets, public visibility and release.
+   Confirm the publication date. Set only the approved note to `status: published`,
+   rebuild, test and use the gated main workflow. Published notes get an article
+   page, index entry and RSS summary. The sitemap omits external canonicals.
+
+This repository is public. Even a draft branch or PR exposes its source. Keep
+unapproved work in a local branch or worktree and private notes outside the repo.
+
+Optional article cards go in `content/cards/<slug>.png` at 1200 × 630. Only
+published notes copy their matching cards into the output. Everything in
+`static/` ships unconditionally, including the fallback site and Field Notes cards.
+Keep all draft artwork out of that directory.
 
 Markdown is CommonMark plus tables. Raw HTML is escaped, not executed; link and
 image targets are validated after parsing; external images are refused (put images
@@ -102,7 +115,7 @@ uv run python -m sitegen refresh-feeds
 
 The command keeps the previous snapshot for a source whose fetch fails, normalises
 dates to `YYYY-MM-DD`, caps each list, and only accepts `https` URLs on an allowlist
-of hosts (`youtube.com`, `hankmarquardt.substack.com`). It refuses XML with a
+of hosts (`youtube.com`, `hankmarquardt.substack.com`). It refuses XML with a doctype or entity declaration.
 
 ## Deployment
 
@@ -114,13 +127,17 @@ redirect to the apex, and `http` is upgraded to `https`. `/youtube`, `/substack`
 
 `.github/workflows/site.yml` is the only production pipeline:
 
-- **validate** (every push and pull request): locked dependency install, pytest,
+- **validate** (eligible main pushes, pull requests and manual dispatches): locked dependency install, pytest,
   build with structural checks, Node Worker tests, `wrangler deploy --dry-run`.
-- **deploy** (push to `main` only): requires the repository secret
+- **deploy** (eligible main pushes or dispatches on `main`, gate enabled): requires the repository secret
   `CLOUDFLARE_API_TOKEN`, rebuilds the same commit, deploys, then runs
   `scripts/verify_production.py`, which checks the live `version.json` commit, pages,
   security headers, canonical URLs, the 404 page, www/http/legacy redirects and the
   absence of every draft slug.
+
+Pushes touching only `deepcuts/**` or `.github/workflows/deepcuts.yml` skip this
+site workflow. Compare production with the last successful site deployment when
+those paths alone have advanced main. Manual dispatch on main can also deploy.
 
 Unattended deployment is controlled by the repository variable
 `CLOUDFLARE_DEPLOY_ENABLED` and the repository secret `CLOUDFLARE_API_TOKEN`.
@@ -185,7 +202,7 @@ Three independent levers, in order of preference:
   tag other than Person JSON-LD and the CFLab Analytics tag. The allowlist is exact:
   a second attribute, another origin, a wrong site id, a duplicate tag or any script
   on the 404 page fails the build, the test suite and the production smoke test.
-- CSP `default-src 'none'; style-src 'self'; img-src 'self'; script-src
+- CSP `default-src 'none'; style-src 'self'; img-src 'self' data:; script-src
   https://analytics.aismallbizguru.com; connect-src
   https://analytics.aismallbizguru.com; frame-ancestors 'none'`, plus HSTS,
   `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy`,
@@ -194,6 +211,8 @@ Three independent levers, in order of preference:
   and nothing else: no `'self'`, no `'unsafe-inline'`, no `'unsafe-eval'`, no wildcard
   and no `http:` origin. Person JSON-LD needs no allowance because it is a data block,
   not executable script.
+- The template embeds the SVG site mark as a data URI. Only the image directive
+  permits data URLs. Markdown image paths must still be local.
 - Content validation: unknown front matter keys, duplicate YAML keys, unsafe URL
   schemes (`javascript:`, `data:`, `vbscript:`), protocol-relative links, credential
   URLs, path traversal and duplicate slugs are refused before rendering.
@@ -239,5 +258,3 @@ the Streamlit runtime, and the unescaped remote HTML those pages injected.
 - Drafts are clearly labelled `status: draft` and never published from CI.
 - Private and family projects are out of scope, and confidential client/infrastructure
   details are not described.
-
-doctype or entity declaration.

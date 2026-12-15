@@ -19,17 +19,23 @@
     <meta property="og:title" content="{{ page.title }}">
     <meta property="og:description" content="{{ page.description }}">
     <meta property="og:url" content="{{ page.canonical or site.origin }}">
+    <meta property="og:image" content="{{ page.social_image }}">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:image:alt" content="{{ page.social_image_alt }}">
     {% if page.path == "/" or page.path == "/about/" %}
     <script type="application/ld+json">{{ person_jsonld | safe }}</script>
     {% endif %}
-    <meta name="twitter:card" content="summary">
+    <meta name="twitter:card" content="summary_large_image">
     <meta name="twitter:title" content="{{ page.title }}">
     <meta name="twitter:description" content="{{ page.description }}">
+    <meta name="twitter:image" content="{{ page.social_image }}">
+    <meta name="twitter:image:alt" content="{{ page.social_image_alt }}">
     {% if page.article_time %}
     <meta property="article:published_time" content="{{ page.article_time }}">
     {% endif %}
     <link rel="alternate" type="application/rss+xml" title="Hank Marquardt — Field Notes" href="/notes/feed.xml">
-    <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+    <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20viewBox=%220%200%2064%2064%22%20role=%22img%22%20aria-label=%22Hank%20Marquardt%22%3E%20%3Crect%20width=%2264%22%20height=%2264%22%20rx=%2213%22%20fill=%22%231a1713%22/%3E%20%3Cpath%20d=%22M14%2041h36%22%20stroke=%22%239a3d21%22%20stroke-width=%224%22%20stroke-linecap=%22round%22/%3E%20%3Cpath%20d=%22M19%2031h26%22%20stroke=%22%23f8f4ec%22%20stroke-width=%223%22%20stroke-linecap=%22round%22%20opacity=%220.5%22/%3E%20%3Ccircle%20cx=%2245%22%20cy=%2220%22%20r=%224%22%20fill=%22%239a3d21%22/%3E%20%3C/svg%3E" type="image/svg+xml">
     <link rel="stylesheet" href="/styles.css">
     {% if not page.noindex %}
     <!-- The one approved script: first-party, cookieless CFLab Analytics. It is deferred so it never blocks

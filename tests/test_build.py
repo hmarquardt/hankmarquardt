@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import struct
 from pathlib import Path
 
 import pytest
@@ -59,6 +60,11 @@ def test_article_metadata(build) -> None:
     assert '<link rel="canonical" href="https://hankmarquardt.com/notes/first-note/">' in html
     assert 'property="og:type" content="article"' in html
     assert 'property="article:published_time" content="2026-09-01T12:00:00Z"' in html
+    assert 'property="og:image" content="https://hankmarquardt.com/social/field-notes.png"' in html
+    assert 'property="og:image:width" content="1200"' in html
+    assert 'property="og:image:height" content="630"' in html
+    assert 'name="twitter:card" content="summary_large_image"' in html
+    assert 'name="twitter:image" content="https://hankmarquardt.com/social/field-notes.png"' in html
     assert '<time datetime="2026-09-01">' in html
     assert "September 1, 2026" in html
     assert '<span class="tag">testing</span>' in html
@@ -79,6 +85,28 @@ def test_drafts_never_reach_output(build) -> None:
     index = (result.out / "notes" / "index.html").read_text(encoding="utf-8")
     assert "No published notes yet" not in index
     assert "The First Note" in index
+
+
+def test_published_article_card_is_copied_and_draft_card_is_excluded(build, tmp_path: Path) -> None:
+    cards = tmp_path / "content" / "cards"
+    cards.mkdir(parents=True)
+    png_header = b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR" + struct.pack(">II", 1200, 630)
+    (cards / "first-note.png").write_bytes(png_header + b"published card bytes")
+    (cards / "secret-draft.png").write_bytes(png_header + b"draft card bytes")
+    result = build(notes=ALL_NOTES, feeds=DEFAULT_FEEDS, directory=tmp_path)
+    article = (result.out / "notes" / "first-note" / "index.html").read_text(encoding="utf-8")
+    assert 'property="og:image" content="https://hankmarquardt.com/social/notes/first-note.png"' in article
+    assert 'property="og:image:alt" content="The First Note"' in article
+    assert (result.out / "social" / "notes" / "first-note.png").read_bytes().endswith(b"published card bytes")
+    assert not (result.out / "social" / "notes" / "secret-draft.png").exists()
+
+
+def test_malformed_article_card_is_rejected(build, tmp_path: Path) -> None:
+    cards = tmp_path / "content" / "cards"
+    cards.mkdir(parents=True)
+    (cards / "first-note.png").write_bytes(b"not a PNG")
+    with pytest.raises(BuildError, match="1200x630 PNG"):
+        build(notes={"first-note.md": PUBLISHED_NOTE}, feeds=DEFAULT_FEEDS, directory=tmp_path)
 
 
 def test_sitemap_and_feed_include_only_published_notes(build) -> None:

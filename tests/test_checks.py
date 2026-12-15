@@ -30,6 +30,36 @@ def test_missing_canonical_is_reported(build) -> None:
     assert any("missing canonical" in problem for problem in check_site(out))
 
 
+def test_social_metadata_must_match_canonical_url(build) -> None:
+    problems = _mutate(
+        build, "index.html",
+        lambda html: html.replace(
+            'property="og:url" content="https://hankmarquardt.com/"',
+            'property="og:url" content="https://hankmarquardt.com/other/"',
+        ),
+    )
+    assert any("og:url must match the canonical URL" in problem for problem in problems)
+
+
+def test_social_image_must_exist_and_be_canonical(build) -> None:
+    problems = _mutate(
+        build, "index.html",
+        lambda html: html.replace(
+            'property="og:image" content="https://hankmarquardt.com/social/site.png"',
+            'property="og:image" content="http://example.com/card.png"',
+        ),
+    )
+    assert any("og:image must be an absolute URL on the canonical origin" in problem for problem in problems)
+
+
+def test_social_card_metadata_is_required(build) -> None:
+    problems = _mutate(
+        build, "index.html",
+        lambda html: html.replace('<meta name="twitter:image:alt" content="Hank Marquardt — software &amp; the natural world">', ""),
+    )
+    assert any("missing social metadata twitter:image:alt" in problem for problem in problems)
+
+
 def test_broken_internal_link_is_reported(build) -> None:
     out = build_ok(build)
     index = out / "index.html"

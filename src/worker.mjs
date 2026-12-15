@@ -28,7 +28,7 @@ const LEGACY_PATHS = new Map([
 // else remains default-src 'none'.
 const SECURITY_HEADERS = {
   'Content-Security-Policy':
-    "default-src 'none'; style-src 'self'; img-src 'self'; font-src 'self'; " +
+    "default-src 'none'; style-src 'self'; img-src 'self' data:; font-src 'self'; " +
     "script-src https://analytics.aismallbizguru.com; " +
     "connect-src https://analytics.aismallbizguru.com; " +
     "base-uri 'none'; form-action 'none'; frame-ancestors 'none'; upgrade-insecure-requests",

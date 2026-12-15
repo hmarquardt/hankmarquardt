@@ -89,6 +89,7 @@ test('the CSP allows the approved analytics origin and nothing else', async () =
 
   // Still closed by default: the analytics origin is the only addition.
   assert.equal(directive('default-src'), "default-src 'none'");
+  assert.equal(directive('img-src'), "img-src 'self' data:");
   assert.equal(directive('script-src'), 'script-src https://analytics.aismallbizguru.com');
   assert.equal(directive('connect-src'), 'connect-src https://analytics.aismallbizguru.com');
   assert.equal(directive('frame-ancestors'), "frame-ancestors 'none'");

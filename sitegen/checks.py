@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import struct
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
@@ -15,7 +16,7 @@ from itertools import pairwise
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from .config import ANALYTICS_SCRIPT_URL, ANALYTICS_SITE_ID
+from .config import ANALYTICS_SCRIPT_URL, ANALYTICS_SITE_ID, SITE_APEX
 
 VOID_ELEMENTS = frozenset(
     {
@@ -201,6 +202,18 @@ def resolve_internal(dist: Path, href: str) -> Path | None:
     return target / "index.html"
 
 
+def has_card_dimensions(path: Path) -> bool:
+    """Check a PNG card header without decoding the whole file."""
+    with path.open("rb") as stream:
+        header = stream.read(24)
+    return (
+        len(header) == 24
+        and header[:8] == b"\x89PNG\r\n\x1a\n"
+        and header[12:16] == b"IHDR"
+        and struct.unpack(">II", header[16:24]) == (1200, 630)
+    )
+
+
 def _check_document(document: Document, dist: Path, *, is_404: bool) -> list[str]:
     problems = [f"{document.path.relative_to(dist)}: {error}" for error in document.errors]
     rel = document.path.relative_to(dist)
@@ -260,8 +273,47 @@ def _check_document(document: Document, dist: Path, *, is_404: bool) -> list[str
         problems.append(f"{rel}: missing skip link to #main")
     if "og:title" not in document.metas or "og:description" not in document.metas:
         problems.append(f"{rel}: missing Open Graph title/description")
-    if document.metas.get("twitter:card") != "summary":
-        problems.append(f"{rel}: missing twitter:card summary")
+    canonical = next(
+        (link.get("href", "") for link in document.links if link.get("rel") == "canonical"),
+        None,
+    )
+    if canonical and document.metas.get("og:url") != canonical:
+        problems.append(f"{rel}: og:url must match the canonical URL")
+    if document.metas.get("twitter:card") != "summary_large_image":
+        problems.append(f"{rel}: twitter:card must be summary_large_image")
+    for key in (
+        "og:type", "og:site_name", "og:title", "og:description", "og:url",
+        "og:image", "og:image:width", "og:image:height", "og:image:alt",
+        "twitter:title", "twitter:description", "twitter:image", "twitter:image:alt",
+    ):
+        if not document.metas.get(key, "").strip():
+            problems.append(f"{rel}: missing social metadata {key}")
+    image_url = document.metas.get("og:image", "")
+    image_parts = urlsplit(image_url)
+    if (
+        image_parts.scheme != "https"
+        or image_parts.netloc != SITE_APEX
+        or image_parts.query
+        or image_parts.fragment
+    ):
+        problems.append(f"{rel}: og:image must be an absolute URL on the canonical origin")
+    else:
+        image_path = resolve_internal(dist, image_parts.path)
+        if image_path is None or not image_path.is_file():
+            problems.append(f"{rel}: social image does not exist: {image_url}")
+        else:
+            try:
+                if not has_card_dimensions(image_path):
+                    problems.append(f"{rel}: social image must be a 1200x630 PNG: {image_url}")
+            except OSError:
+                problems.append(f"{rel}: social image cannot be read: {image_url}")
+    if (
+        document.metas.get("og:image:width") != "1200"
+        or document.metas.get("og:image:height") != "630"
+    ):
+        problems.append(f"{rel}: social image dimensions must be 1200x630")
+    if document.metas.get("twitter:image") != image_url:
+        problems.append(f"{rel}: twitter:image must match og:image")
 
     levels = [int(tag[1]) for tag in document.headings]
     for previous, current in pairwise(levels):
