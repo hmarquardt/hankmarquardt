@@ -45,7 +45,7 @@ def test_social_image_must_exist_and_be_canonical(build) -> None:
     problems = _mutate(
         build, "index.html",
         lambda html: html.replace(
-            'property="og:image" content="https://hankmarquardt.com/social/site.png"',
+            'property="og:image" content="https://hankmarquardt.com/social/home.png"',
             'property="og:image" content="http://example.com/card.png"',
         ),
     )
@@ -55,9 +55,57 @@ def test_social_image_must_exist_and_be_canonical(build) -> None:
 def test_social_card_metadata_is_required(build) -> None:
     problems = _mutate(
         build, "index.html",
-        lambda html: html.replace('<meta name="twitter:image:alt" content="Hank Marquardt — software &amp; the natural world">', ""),
+        lambda html: html.replace('<meta name="twitter:image:alt" content="Hank Marquardt — Still building. Just with better tools.">', ""),
     )
     assert any("missing social metadata twitter:image:alt" in problem for problem in problems)
+
+
+def test_duplicate_social_metadata_is_rejected(build) -> None:
+    problems = _mutate(
+        build, "index.html",
+        lambda html: html.replace(
+            '<meta name="twitter:card" content="summary_large_image">',
+            '<meta name="twitter:card" content="summary_large_image">\n<meta name="twitter:card" content="summary">',
+        ),
+    )
+    assert any("duplicate social metadata twitter:card" in problem for problem in problems)
+
+
+def test_reused_social_image_across_pages_is_rejected(build) -> None:
+    problems = _mutate(
+        build, "work/index.html",
+        lambda html: html.replace(
+            "https://hankmarquardt.com/social/work.png",
+            "https://hankmarquardt.com/social/home.png",
+        ),
+    )
+    assert any("is reused" in problem for problem in problems)
+
+
+def test_published_note_cannot_fall_back_to_field_notes_card(build) -> None:
+    problems = _mutate(
+        build, "notes/first-note/index.html",
+        lambda html: html.replace(
+            "https://hankmarquardt.com/social/notes/first-note.png",
+            "https://hankmarquardt.com/social/field-notes.png",
+        ),
+    )
+    assert any("must use dedicated social image" in problem for problem in problems)
+
+
+def test_truncated_social_png_is_rejected(build) -> None:
+    out = build_ok(build)
+    card = out / "social" / "home.png"
+    card.write_bytes(card.read_bytes()[:-12])
+    assert any("1200x630 PNG" in problem for problem in check_site(out))
+
+
+def test_leaked_draft_social_card_is_rejected(build) -> None:
+    out = build_ok(build)
+    draft_card = out / "social" / "notes" / "secret-draft.png"
+    draft_card.parent.mkdir(parents=True, exist_ok=True)
+    draft_card.write_bytes((out / "social" / "home.png").read_bytes())
+    assert any("draft social card was written to output" in problem for problem in check_site(out, draft_slugs=("secret-draft",)))
 
 
 def test_broken_internal_link_is_reported(build) -> None:

@@ -87,10 +87,20 @@ local previews and CI on the same toolchain.
 This repository is public. Even a draft branch or PR exposes its source. Keep
 unapproved work in a local branch or worktree and private notes outside the repo.
 
-Optional article cards go in `content/cards/<slug>.png` at 1200 × 630. Only
-published notes copy their matching cards into the output. Everything in
-`static/` ships unconditionally, including the fallback site and Field Notes cards.
-Keep all draft artwork out of that directory.
+Every major public page (`/`, `/work/`, `/notes/`, `/about/`, `/elsewhere/`) requires a
+dedicated 1200 × 630 PNG card in `static/social/`, and every published Field Note
+requires a dedicated 1200 × 630 PNG card at `content/cards/<slug>.png`. Only published
+notes copy their matching cards into the output, and the build fails if any required
+card is missing, malformed, or reused across indexable pages. Everything in `static/`
+ships unconditionally, including the major page cards and the `404` fallback (`site.png`).
+Keep all draft artwork out of both `static/` and `content/cards/` (or unbuilt until
+ready, since drafts never copy from `content/cards/`).
+
+Generate missing cards cleanly using the project typography and palette:
+
+```sh
+uv run --with pillow python scripts/generate_social_cards.py
+```
 
 Markdown is CommonMark plus tables. Raw HTML is escaped, not executed; link and
 image targets are validated after parsing; external images are refused (put images
@@ -160,6 +170,7 @@ Manual verification at any time:
 
 ```sh
 uv run python scripts/verify_production.py --commit "$(git rev-parse HEAD)"
+uv run python scripts/verify_production.py --social-only
 ```
 
 ## Rollback
@@ -206,8 +217,10 @@ Three independent levers, in order of preference:
   https://analytics.aismallbizguru.com; connect-src
   https://analytics.aismallbizguru.com; frame-ancestors 'none'`, plus HSTS,
   `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy`,
-  `Permissions-Policy`, COOP and CORP, attached by the Worker to every response
-  (including redirects and 404s). `script-src` and `connect-src` name that one origin
+  `Permissions-Policy`, COOP and CORP (`same-origin` everywhere except public `/social/*`
+  images, which return `cross-origin` so third-party link previewers can fetch them),
+  attached by the Worker to every response (including redirects and 404s). `script-src` and
+  `connect-src` name that one origin
   and nothing else: no `'self'`, no `'unsafe-inline'`, no `'unsafe-eval'`, no wildcard
   and no `http:` origin. Person JSON-LD needs no allowance because it is a data block,
   not executable script.

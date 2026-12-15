@@ -21,15 +21,23 @@ function request(url, init = {}) {
   return worker.fetch(new Request(url, init), environment());
 }
 
-test('www is a permanent redirect to the apex, path and query preserved', async () => {
-  const response = await request('https://www.hankmarquardt.com/work/?ref=feed');
-  assert.equal(response.status, 308);
-  assert.equal(response.headers.get('location'), 'https://hankmarquardt.com/work/?ref=feed');
+test('www is a permanent redirect to the apex for GET and HEAD, path and query preserved', async () => {
+  for (const method of ['GET', 'HEAD']) {
+    const response = await request('https://www.hankmarquardt.com/work/?ref=feed', { method });
+    assert.equal(response.status, 301);
+    assert.equal(response.headers.get('location'), 'https://hankmarquardt.com/work/?ref=feed');
+  }
 });
 
-test('plain http is upgraded to https', async () => {
-  const response = await request('http://hankmarquardt.com/about/');
+test('non-GET canonical redirects preserve the HTTP method with 308', async () => {
+  const response = await request('https://www.hankmarquardt.com/work/', { method: 'POST' });
   assert.equal(response.status, 308);
+  assert.equal(response.headers.get('location'), 'https://hankmarquardt.com/work/');
+});
+
+test('plain http is upgraded to https with 301 on GET', async () => {
+  const response = await request('http://hankmarquardt.com/about/');
+  assert.equal(response.status, 301);
   assert.equal(response.headers.get('location'), 'https://hankmarquardt.com/about/');
 });
 
@@ -108,8 +116,42 @@ test('the CSP allows the approved analytics origin and nothing else', async () =
 
 test('redirects carry the same security headers', async () => {
   const response = await request('https://www.hankmarquardt.com/');
-  assert.equal(response.status, 308);
+  assert.equal(response.status, 301);
   assert.match(response.headers.get('content-security-policy'), /frame-ancestors 'none'/);
+  assert.equal(response.headers.get('cross-origin-resource-policy'), 'same-origin');
+});
+
+test('social card images allow cross-origin resource fetching while keeping strict security headers', async () => {
+  const response = await worker.fetch(
+    new Request('https://hankmarquardt.com/social/home.png'),
+    environment({ body: 'png-bytes', headers: { 'Content-Type': 'image/png' } }),
+  );
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('cross-origin-resource-policy'), 'cross-origin');
+  assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(response.headers.get('x-frame-options'), 'DENY');
+  assert.match(response.headers.get('content-security-policy'), /default-src 'none'/);
+});
+
+test('404 responses under /social/ and normal site assets keep same-origin CORP', async () => {
+  const missingSocial = await worker.fetch(
+    new Request('https://hankmarquardt.com/social/missing.png'),
+    environment({ body: '<h1>Not found</h1>', status: 404 }),
+  );
+  assert.equal(missingSocial.status, 404);
+  assert.equal(missingSocial.headers.get('cross-origin-resource-policy'), 'same-origin');
+
+  for (const [path, contentType] of [
+    ['/', 'text/html; charset=utf-8'],
+    ['/styles.css', 'text/css; charset=utf-8'],
+    ['/version.json', 'application/json'],
+  ]) {
+    const response = await worker.fetch(
+      new Request(`https://hankmarquardt.com${path}`),
+      environment({ headers: { 'Content-Type': contentType } }),
+    );
+    assert.equal(response.headers.get('cross-origin-resource-policy'), 'same-origin', path);
+  }
 });
 
 test('the release manifest is never cached', async () => {

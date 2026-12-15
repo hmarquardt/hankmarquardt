@@ -254,6 +254,27 @@ def _robots() -> str:
 
 
 
+REQUIRED_STATIC_CARDS = (
+    "home.png",
+    "work.png",
+    "field-notes.png",
+    "about.png",
+    "elsewhere.png",
+    "site.png",
+)
+
+
+def _validate_card_file(card_source: Path, *, missing_message: str) -> None:
+    if not card_source.is_file():
+        raise BuildError(missing_message)
+    try:
+        valid_png = has_card_dimensions(card_source)
+    except OSError as error:
+        raise BuildError(f"{card_source}: cannot read social card: {error}") from error
+    if not valid_png:
+        raise BuildError(f"{card_source}: social card must be a 1200x630 PNG")
+
+
 def build_site(
     *,
     out: Path = config.ROOT / "dist",
@@ -282,6 +303,12 @@ def build_site(
         protected=(content_dir, templates_dir, static_dir, config.ROOT / "src"),
     )
 
+    for card_name in REQUIRED_STATIC_CARDS:
+        _validate_card_file(
+            static_dir / "social" / card_name,
+            missing_message=f"{static_dir / 'social' / card_name}: required static social card is missing",
+        )
+
     shutil.copytree(
         static_dir,
         out_dir,
@@ -296,7 +323,13 @@ def build_site(
     youtube = snapshot.get("youtube", limit=6)
     substack = snapshot.get("substack", limit=8)
 
-    page = _page("/", f"{config.SITE_NAME} — {config.SITE_TAGLINE}", config.SITE_DESCRIPTION)
+    page = _page(
+        "/",
+        f"{config.SITE_NAME} — {config.SITE_TAGLINE}",
+        config.SITE_DESCRIPTION,
+        social_image="/social/home.png",
+        social_image_alt="Hank Marquardt — Still building. Just with better tools.",
+    )
     _write(
         out_dir / "index.html",
         _render(
@@ -316,6 +349,8 @@ def build_site(
         f"Work — {config.SITE_NAME}",
         "Selected software: an independent engineering practice and personal experiments in the "
         "sky, mapping, forecasts and AI.",
+        social_image="/social/work.png",
+        social_image_alt="Work — Hank Marquardt: selected software and personal experiments",
     )
     _write(
         out_dir / "work" / "index.html",
@@ -346,22 +381,16 @@ def build_site(
     for note in live:
         local = absolute(note.path)
         card_source = content_dir / "cards" / f"{note.slug}.png"
-        # A supplied per-article card enters the public build only with its page.
-        # Validate the PNG signature and dimensions before copying it.
-        social_image = "/social/field-notes.png"
-        social_image_alt = "Field Notes — occasional essays by Hank Marquardt"
-        if card_source.is_file():
-            try:
-                valid_png = has_card_dimensions(card_source)
-            except OSError as error:
-                raise BuildError(f"{card_source}: cannot read social card: {error}") from error
-            if not valid_png:
-                raise BuildError(f"{card_source}: social card must be a 1200x630 PNG")
-            social_image = f"/social/notes/{note.slug}.png"
-            social_image_alt = note.title
-            card_target = out_dir / social_image.lstrip("/")
-            card_target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(card_source, card_target)
+        # Every published note requires a dedicated 1200x630 PNG card; drafts never enter dist/.
+        _validate_card_file(
+            card_source,
+            missing_message=f"{card_source}: published note {note.slug!r} requires a dedicated 1200x630 PNG social card",
+        )
+        social_image = f"/social/notes/{note.slug}.png"
+        social_image_alt = note.title
+        card_target = out_dir / social_image.lstrip("/")
+        card_target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(card_source, card_target)
         page = _page(
             note.path,
             f"{note.title} — {config.SITE_NAME}",
@@ -384,6 +413,8 @@ def build_site(
         f"About — {config.SITE_NAME}",
         "Hank Marquardt: a software engineer with a background in web development and data "
         "engineering, now working across AI and software.",
+        social_image="/social/about.png",
+        social_image_alt="About — Hank Marquardt: software engineering, data, AI, and the natural world",
     )
     _write(out_dir / "about" / "index.html", _render(environment, "about.html", page))
     written.append("/about/")
@@ -392,6 +423,8 @@ def build_site(
         "/elsewhere/",
         f"Elsewhere — {config.SITE_NAME}",
         "Earwurmz of Whimsy on YouTube, Substack writing, and code on GitHub.",
+        social_image="/social/elsewhere.png",
+        social_image_alt="Elsewhere — Earwurmz of Whimsy on YouTube, Substack writing, and GitHub",
     )
     _write(
         out_dir / "elsewhere" / "index.html",
