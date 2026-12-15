@@ -141,6 +141,73 @@ def social_paths(content_dir: Path) -> list[str]:
     ]
 
 
+def check_robots_txt(site: str, *, user_agent: str) -> list[str]:
+    """Ensure robots.txt is reachable and allows crawlers to fetch pages and social cards."""
+    url = f"{site}/robots.txt"
+    status, headers, data = fetch_card_resource(
+        url, user_agent=user_agent, accept="text/plain,*/*;q=0.1"
+    )
+    if status != 200:
+        return [f"/robots.txt [{user_agent}]: expected HTTP 200, got {status}"]
+    content_type = headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if content_type != "text/plain":
+        return [f"/robots.txt [{user_agent}]: expected text/plain, got {headers.get('content-type')!r}"]
+
+    text = data.decode("utf-8", "replace")
+    groups: list[tuple[list[str], list[str], list[str]]] = []
+    current_agents: list[str] = []
+    current_allows: list[str] = []
+    current_disallows: list[str] = []
+    saw_rule = False
+    has_sitemap = False
+
+    for raw_line in text.splitlines():
+        line = raw_line.split("#", 1)[0].strip()
+        if not line or ":" not in line:
+            continue
+        field, value = (part.strip() for part in line.split(":", 1))
+        key = field.lower()
+        if key == "sitemap" and value:
+            has_sitemap = True
+        elif key == "user-agent":
+            if saw_rule and current_agents:
+                groups.append((current_agents, current_allows, current_disallows))
+                current_agents, current_allows, current_disallows = [], [], []
+                saw_rule = False
+            current_agents.append(value.lower())
+        elif key == "allow" and current_agents:
+            saw_rule = True
+            if value:
+                current_allows.append(value)
+        elif key == "disallow" and current_agents:
+            saw_rule = True
+            if value:
+                current_disallows.append(value)
+    if current_agents:
+        groups.append((current_agents, current_allows, current_disallows))
+
+    bot_groups = [g for g in groups if any("twitterbot" in agent for agent in g[0])]
+    wild_groups = [g for g in groups if "*" in g[0]]
+    applicable = bot_groups if bot_groups else wild_groups
+
+    failures: list[str] = []
+    if not has_sitemap:
+        failures.append(f"/robots.txt [{user_agent}]: missing Sitemap declaration")
+    for test_path in ("/", "/social/", "/notes/"):
+        longest_allow = -1
+        longest_disallow = -1
+        for _, allows, disallows in applicable:
+            for rule in allows:
+                if test_path.startswith(rule):
+                    longest_allow = max(longest_allow, len(rule))
+            for rule in disallows:
+                if test_path.startswith(rule):
+                    longest_disallow = max(longest_disallow, len(rule))
+        if longest_disallow > longest_allow:
+            failures.append(f"/robots.txt [{user_agent}]: disallows {test_path}")
+    return failures
+
+
 def check_social_image(url: str, *, user_agent: str) -> list[str]:
     status, headers, data = fetch_card_resource(
         url, user_agent=user_agent, accept="image/png,image/*;q=0.9,*/*;q=0.1"
@@ -149,6 +216,12 @@ def check_social_image(url: str, *, user_agent: str) -> list[str]:
         return [f"{url}: expected image HTTP 200, got {status}"]
     if headers.get("content-type", "").split(";", 1)[0].strip().lower() != "image/png":
         return [f"{url}: expected image/png, got {headers.get('content-type')!r}"]
+    corp = headers.get("cross-origin-resource-policy", "").strip().lower()
+    if corp != "cross-origin":
+        return [
+            f"{url}: expected Cross-Origin-Resource-Policy: cross-origin, "
+            f"got {headers.get('cross-origin-resource-policy')!r}"
+        ]
     if len(data) > SOCIAL_IMAGE_LIMIT:
         return [f"{url}: exceeds the 5 MiB social image size limit"]
     if (
@@ -169,6 +242,11 @@ def verify_social_cards(site: str, paths: list[str]) -> list[str]:
     images: dict[tuple[str, str], list[str]] = {}
     site_origin = urlsplit(site)
     for user_agent in SOCIAL_USER_AGENTS:
+        try:
+            failures.extend(check_robots_txt(site, user_agent=user_agent))
+        except (OSError, ValueError, urllib.error.URLError) as error:
+            failures.append(f"/robots.txt [{user_agent}]: cannot verify robots.txt: {error}")
+        seen_images: dict[str, str] = {}
         for path in paths:
             prefix = f"{path} [{user_agent}]"
             try:
@@ -208,6 +286,20 @@ def verify_social_cards(site: str, paths: list[str]) -> list[str]:
                 ):
                     failures.append(f"{prefix}: social image must use an absolute HTTPS /social/ URL on the site origin")
                     continue
+                previous_path = seen_images.get(image_url)
+                if previous_path is not None:
+                    failures.append(
+                        f"{prefix}: social image {image_url} is reused (already used by {previous_path})"
+                    )
+                else:
+                    seen_images[image_url] = path
+                if path.startswith("/notes/") and path != "/notes/":
+                    slug = path.removeprefix("/notes/").strip("/")
+                    expected_note_image = f"https://{site_origin.netloc}/social/notes/{slug}.png"
+                    if image_url != expected_note_image:
+                        failures.append(
+                            f"{prefix}: published note must use dedicated social image {expected_note_image}"
+                        )
                 cache_key = (user_agent, image_url)
                 if cache_key not in images:
                     images[cache_key] = check_social_image(image_url, user_agent=user_agent)
@@ -238,7 +330,10 @@ def main(argv: list[str] | None = None) -> int:
             for failure in failures:
                 print(f"  - {failure}", file=sys.stderr)
             return 1
-        print(f"Verified social previews at {site} with normal and simulated Twitterbot requests.")
+        print(
+            f"Verified social previews at {site} with normal and simulated Twitterbot requests "
+            "(simulated UA probes do not prove X's own crawler network is unblocked)."
+        )
         return 0
 
     if not expected:
@@ -338,6 +433,9 @@ def main(argv: list[str] | None = None) -> int:
         status, _, _ = fetch(f"{site}/notes/{slug}/")
         if status != 404:
             failures.append(f"draft note {slug!r} is reachable in production ({status})")
+        card_status, _, _ = fetch(f"{site}/social/notes/{slug}.png")
+        if card_status != 404:
+            failures.append(f"draft note social card {slug!r} is reachable in production ({card_status})")
 
     _, _, source = fetch(f"{site}/")
     for slug in slugs:

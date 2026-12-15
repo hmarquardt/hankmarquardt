@@ -5,11 +5,10 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import struct
 from pathlib import Path
 
 import pytest
-from conftest import COMMIT, DEFAULT_FEEDS, DRAFT_NOTE, PUBLISHED_NOTE, REPO, TODAY
+from conftest import COMMIT, DEFAULT_FEEDS, DRAFT_NOTE, PUBLISHED_NOTE, REPO, TODAY, make_valid_card_png
 
 from sitegen.build import build_site, prepare_output
 from sitegen.config import ANALYTICS_SCRIPT_URL, ANALYTICS_SITE_ID
@@ -60,11 +59,11 @@ def test_article_metadata(build) -> None:
     assert '<link rel="canonical" href="https://hankmarquardt.com/notes/first-note/">' in html
     assert 'property="og:type" content="article"' in html
     assert 'property="article:published_time" content="2026-09-01T12:00:00Z"' in html
-    assert 'property="og:image" content="https://hankmarquardt.com/social/field-notes.png"' in html
+    assert 'property="og:image" content="https://hankmarquardt.com/social/notes/first-note.png"' in html
     assert 'property="og:image:width" content="1200"' in html
     assert 'property="og:image:height" content="630"' in html
     assert 'name="twitter:card" content="summary_large_image"' in html
-    assert 'name="twitter:image" content="https://hankmarquardt.com/social/field-notes.png"' in html
+    assert 'name="twitter:image" content="https://hankmarquardt.com/social/notes/first-note.png"' in html
     assert '<time datetime="2026-09-01">' in html
     assert "September 1, 2026" in html
     assert '<span class="tag">testing</span>' in html
@@ -90,15 +89,43 @@ def test_drafts_never_reach_output(build) -> None:
 def test_published_article_card_is_copied_and_draft_card_is_excluded(build, tmp_path: Path) -> None:
     cards = tmp_path / "content" / "cards"
     cards.mkdir(parents=True)
-    png_header = b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR" + struct.pack(">II", 1200, 630)
-    (cards / "first-note.png").write_bytes(png_header + b"published card bytes")
-    (cards / "secret-draft.png").write_bytes(png_header + b"draft card bytes")
-    result = build(notes=ALL_NOTES, feeds=DEFAULT_FEEDS, directory=tmp_path)
+    (cards / "first-note.png").write_bytes(make_valid_card_png(b"published card bytes"))
+    (cards / "secret-draft.png").write_bytes(make_valid_card_png(b"draft card bytes"))
+    result = build(notes=ALL_NOTES, feeds=DEFAULT_FEEDS, directory=tmp_path, create_cards=False)
     article = (result.out / "notes" / "first-note" / "index.html").read_text(encoding="utf-8")
     assert 'property="og:image" content="https://hankmarquardt.com/social/notes/first-note.png"' in article
     assert 'property="og:image:alt" content="The First Note"' in article
-    assert (result.out / "social" / "notes" / "first-note.png").read_bytes().endswith(b"published card bytes")
+    assert b"published card bytes" in (result.out / "social" / "notes" / "first-note.png").read_bytes()
     assert not (result.out / "social" / "notes" / "secret-draft.png").exists()
+
+
+def test_published_note_without_card_fails_build(build, tmp_path: Path) -> None:
+    with pytest.raises(BuildError, match="requires a dedicated 1200x630 PNG social card"):
+        build(notes={"first-note.md": PUBLISHED_NOTE}, feeds=DEFAULT_FEEDS, directory=tmp_path, create_cards=False)
+    # A draft note does not require a social card.
+    result = build(notes={"secret-draft.md": DRAFT_NOTE}, feeds=DEFAULT_FEEDS, directory=tmp_path / "draft-only", create_cards=False)
+    assert [note.slug for note in result.drafts] == ["secret-draft"]
+
+
+def test_major_public_pages_have_dedicated_unique_social_cards(build) -> None:
+    result = build(notes=ALL_NOTES, feeds=DEFAULT_FEEDS)
+    expected = {
+        "index.html": ("https://hankmarquardt.com/social/home.png", "Hank Marquardt — Still building. Just with better tools."),
+        "work/index.html": ("https://hankmarquardt.com/social/work.png", "Work — Hank Marquardt: selected software and personal experiments"),
+        "notes/index.html": ("https://hankmarquardt.com/social/field-notes.png", "Field Notes — occasional writing from Hank Marquardt"),
+        "about/index.html": ("https://hankmarquardt.com/social/about.png", "About — Hank Marquardt: software engineering, data, AI, and the natural world"),
+        "elsewhere/index.html": ("https://hankmarquardt.com/social/elsewhere.png", "Elsewhere — Earwurmz of Whimsy on YouTube, Substack writing, and GitHub"),
+    }
+    seen_urls: set[str] = set()
+    for rel, (image_url, alt) in expected.items():
+        html = (result.out / rel).read_text(encoding="utf-8")
+        assert f'property="og:image" content="{image_url}"' in html
+        assert f'name="twitter:image" content="{image_url}"' in html
+        assert f'property="og:image:alt" content="{alt}"' in html
+        assert image_url not in seen_urls
+        seen_urls.add(image_url)
+        card_file = result.out / image_url.removeprefix("https://hankmarquardt.com/")
+        assert card_file.is_file()
 
 
 def test_malformed_article_card_is_rejected(build, tmp_path: Path) -> None:
@@ -106,7 +133,7 @@ def test_malformed_article_card_is_rejected(build, tmp_path: Path) -> None:
     cards.mkdir(parents=True)
     (cards / "first-note.png").write_bytes(b"not a PNG")
     with pytest.raises(BuildError, match="1200x630 PNG"):
-        build(notes={"first-note.md": PUBLISHED_NOTE}, feeds=DEFAULT_FEEDS, directory=tmp_path)
+        build(notes={"first-note.md": PUBLISHED_NOTE}, feeds=DEFAULT_FEEDS, directory=tmp_path, create_cards=False)
 
 
 def test_sitemap_and_feed_include_only_published_notes(build) -> None:
@@ -231,6 +258,8 @@ def test_invalid_feed_snapshot_is_ignored(build, tmp_path: Path) -> None:
     content = tmp_path / "content"
     (content / "notes").mkdir(parents=True)
     (content / "notes" / "first-note.md").write_text(PUBLISHED_NOTE, encoding="utf-8")
+    (content / "cards").mkdir(parents=True)
+    (content / "cards" / "first-note.png").write_bytes(make_valid_card_png(b"first-note"))
     feeds = content / "feeds.json"
     feeds.write_text("{not json", encoding="utf-8")
     result = build_site(

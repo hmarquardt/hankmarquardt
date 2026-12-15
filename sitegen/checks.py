@@ -18,6 +18,27 @@ from urllib.parse import unquote, urlsplit
 
 from .config import ANALYTICS_SCRIPT_URL, ANALYTICS_SITE_ID, SITE_APEX
 
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+PNG_IHDR_PREFIX = b"\x00\x00\x00\rIHDR"
+PNG_IEND_TRAILER = b"\x00\x00\x00\x00IEND\xaeB`\x82"
+SOCIAL_CARD_MAX_BYTES = 5 * 1024 * 1024
+SOCIAL_META_KEYS = (
+    "og:type",
+    "og:site_name",
+    "og:title",
+    "og:description",
+    "og:url",
+    "og:image",
+    "og:image:width",
+    "og:image:height",
+    "og:image:alt",
+    "twitter:card",
+    "twitter:title",
+    "twitter:description",
+    "twitter:image",
+    "twitter:image:alt",
+)
+
 VOID_ELEMENTS = frozenset(
     {
         "area",
@@ -47,6 +68,7 @@ class Document:
     headings: list[str] = field(default_factory=list)
     ids: list[str] = field(default_factory=list)
     metas: dict[str, str] = field(default_factory=dict)
+    meta_values: dict[str, list[str]] = field(default_factory=dict)
     links: list[dict[str, str]] = field(default_factory=list)
     anchors: list[str] = field(default_factory=list)
     images: list[dict[str, str]] = field(default_factory=list)
@@ -94,7 +116,10 @@ class _Parser(HTMLParser):
         elif tag == "meta":
             key = attributes.get("name") or attributes.get("property")
             if key:
-                self.document.metas[key.lower()] = attributes.get("content", "")
+                lowered = key.lower()
+                value = attributes.get("content", "")
+                self.document.metas[lowered] = value
+                self.document.meta_values.setdefault(lowered, []).append(value)
         elif tag == "link":
             self.document.links.append(attributes)
             if attributes.get("rel") == "stylesheet":
@@ -203,14 +228,20 @@ def resolve_internal(dist: Path, href: str) -> Path | None:
 
 
 def has_card_dimensions(path: Path) -> bool:
-    """Check a PNG card header without decoding the whole file."""
+    """Validate PNG signature, IHDR 1200x630 dimensions, IEND trailer, and 5 MiB limit."""
+    size = path.stat().st_size
+    if size < 45 or size > SOCIAL_CARD_MAX_BYTES:
+        return False
     with path.open("rb") as stream:
         header = stream.read(24)
+        stream.seek(-12, 2)
+        trailer = stream.read(12)
     return (
         len(header) == 24
-        and header[:8] == b"\x89PNG\r\n\x1a\n"
-        and header[12:16] == b"IHDR"
+        and header[:8] == PNG_SIGNATURE
+        and header[8:16] == PNG_IHDR_PREFIX
         and struct.unpack(">II", header[16:24]) == (1200, 630)
+        and trailer == PNG_IEND_TRAILER
     )
 
 
@@ -228,13 +259,17 @@ def _check_document(document: Document, dist: Path, *, is_404: bool) -> list[str
         problems.append(f"{rel}: missing viewport meta")
     if "color-scheme" not in document.metas:
         problems.append(f"{rel}: missing color-scheme meta")
+    canonical_links = [link.get("href", "") for link in document.links if link.get("rel") == "canonical"]
     if is_404:
         if document.metas.get("robots") != "noindex, follow":
             problems.append(f"{rel}: 404 page must be noindex")
-        if any(link.get("rel") == "canonical" for link in document.links):
+        if canonical_links:
             problems.append(f"{rel}: 404 page must not declare a canonical URL")
-    elif not any(link.get("rel") == "canonical" for link in document.links):
-        problems.append(f"{rel}: missing canonical link")
+    else:
+        if not canonical_links:
+            problems.append(f"{rel}: missing canonical link")
+        elif len(canonical_links) > 1:
+            problems.append(f"{rel}: duplicate canonical link")
     if len(document.h1) != 1:
         problems.append(f"{rel}: expected exactly one <h1>, found {len(document.h1)}")
     if document.unapproved_scripts:
@@ -273,20 +308,16 @@ def _check_document(document: Document, dist: Path, *, is_404: bool) -> list[str
         problems.append(f"{rel}: missing skip link to #main")
     if "og:title" not in document.metas or "og:description" not in document.metas:
         problems.append(f"{rel}: missing Open Graph title/description")
-    canonical = next(
-        (link.get("href", "") for link in document.links if link.get("rel") == "canonical"),
-        None,
-    )
+    canonical = canonical_links[0] if canonical_links else None
     if canonical and document.metas.get("og:url") != canonical:
         problems.append(f"{rel}: og:url must match the canonical URL")
     if document.metas.get("twitter:card") != "summary_large_image":
         problems.append(f"{rel}: twitter:card must be summary_large_image")
-    for key in (
-        "og:type", "og:site_name", "og:title", "og:description", "og:url",
-        "og:image", "og:image:width", "og:image:height", "og:image:alt",
-        "twitter:title", "twitter:description", "twitter:image", "twitter:image:alt",
-    ):
-        if not document.metas.get(key, "").strip():
+    for key in SOCIAL_META_KEYS:
+        values = document.meta_values.get(key, [])
+        if len(values) > 1:
+            problems.append(f"{rel}: duplicate social metadata {key}")
+        elif not values or not values[0].strip():
             problems.append(f"{rel}: missing social metadata {key}")
     image_url = document.metas.get("og:image", "")
     image_parts = urlsplit(image_url)
@@ -425,13 +456,35 @@ def check_site(
             problems.append(f"draft note is referenced in published HTML: {slug}")
         if (dist / "notes" / slug).exists():
             problems.append(f"draft note was written to output: {slug}")
+        if (dist / "social" / "notes" / f"{slug}.png").exists():
+            problems.append(f"draft social card was written to output: {slug}")
     for slug in published_slugs:
         if slug and f"/notes/{slug}/" not in text:
             problems.append(f"published note is not linked anywhere: {slug}")
+
+    seen_social_images: dict[str, str] = {}
+    for document in documents:
+        rel_posix = document.path.relative_to(dist).as_posix()
+        if rel_posix == "404.html":
+            continue
+        og_image = document.metas.get("og:image", "").strip()
+        if og_image:
+            previous = seen_social_images.get(og_image)
+            if previous is not None:
+                problems.append(
+                    f"{rel_posix}: social image {og_image} is reused (already used by {previous})"
+                )
+            else:
+                seen_social_images[og_image] = rel_posix
+        if rel_posix != "notes/index.html" and rel_posix.startswith("notes/") and rel_posix.endswith("/index.html"):
+            slug = rel_posix.removeprefix("notes/").removesuffix("/index.html")
+            expected_note_image = f"https://{SITE_APEX}/social/notes/{slug}.png"
+            if og_image != expected_note_image:
+                problems.append(
+                    f"{rel_posix}: published note must use dedicated social image {expected_note_image}"
+                )
 
     for document in documents:
         if re.search(r"streamlit", document.body_text, re.IGNORECASE):
             problems.append(f"{document.path.relative_to(dist)}: legacy Streamlit reference")
     return problems
-
-    return document

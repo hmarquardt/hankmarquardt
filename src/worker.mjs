@@ -77,6 +77,10 @@ export function secure(response, url) {
   if (url.protocol === 'https:') headers.set('Strict-Transport-Security', 'max-age=31536000');
 
   const contentType = headers.get('Content-Type') || '';
+  if (url.pathname.startsWith('/social/') && contentType.toLowerCase().startsWith('image/')) {
+    // Public social preview images must remain fetchable by third-party link previewers.
+    headers.set('Cross-Origin-Resource-Policy', 'cross-origin');
+  }
   if (contentType.includes('text/html')) {
     headers.set('Cache-Control', 'public, max-age=0, must-revalidate, no-transform');
   }
@@ -106,7 +110,8 @@ export default {
 
     const canonical = canonicalRedirect(url.toString());
     if (canonical) {
-      return secure(Response.redirect(canonical, 308), new URL(canonical));
+      const status = request.method === 'GET' || request.method === 'HEAD' ? 301 : 308;
+      return secure(Response.redirect(canonical, status), new URL(canonical));
     }
 
     if (request.method !== 'GET' && request.method !== 'HEAD') {
